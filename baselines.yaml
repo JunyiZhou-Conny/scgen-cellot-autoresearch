@@ -1,15 +1,13 @@
 # Frozen baseline configs from ablation A–D (Stage 1 full runs on Mac).
-# Each autoresearch paired experiment references one baseline by id.
-# delta_field / delta_value in experiment.json must be the ONLY intentional change.
 
-version: 1
+version: 2
 
-# Reference metrics from scgen-cellot-ablation/results/stage1/ablation_grid.csv
 reference_arms:
   A:
     split: scgen
     gene_space: "6619"
     pipeline: cellot_ae_transport_scgen
+    prediction: transport_scgen
     hidden_units: [512, 512]
     latent_dim: 50
     beta: 0.0
@@ -26,6 +24,7 @@ reference_arms:
     split: scgen
     gene_space: "1k"
     pipeline: cellot_ae_transport_scgen
+    prediction: transport_scgen
     hidden_units: [512, 512]
     latent_dim: 50
     beta: 0.0
@@ -45,6 +44,7 @@ reference_arms:
     split: bunne_ood
     gene_space: "6619"
     pipeline: cellot_ae_transport_scgen
+    prediction: transport_scgen
     hidden_units: [512, 512]
     latent_dim: 50
     beta: 0.0
@@ -61,6 +61,7 @@ reference_arms:
     split: bunne_ood
     gene_space: "1k"
     pipeline: cellot_ae_transport_scgen
+    prediction: transport_scgen
     hidden_units: [512, 512]
     latent_dim: 50
     beta: 0.0
@@ -76,41 +77,72 @@ reference_arms:
       r2_50: 0.615
       r2_100: 0.593
 
-# Default baselines for new paired tiers
+# ---------------------------------------------------------------------------
+# OUT OF BAND — NOT a one-delta ablation (do NOT run via orchestrator paired)
+# ---------------------------------------------------------------------------
+stack_compare:
+  id: stage0_vs_arm_a
+  kind: multi_delta
+  note: |
+    Compares FULL paper stack vs FULL CellOT stack. Changes simultaneously:
+    TF vs PyTorch, VAE vs AE, 800 vs 512, z=100 vs 50, Fig5 vs transport_scgen.
+    Run manually via scgen-cellot-ablation Stage 0 + compare to Arm A metrics.
+    NOT causal attribution — ecosystem / replication check only.
+  arm_a_baseline: A
+  stage0_output: "$ABLATION_ROOT/results/stage0/metrics.json"
+  enabled: false   # human runs bash scripts/run_stage0.sh; agent logs result in insights.md
+
 default_baselines:
   scgen_regime: A
   bunne_ood_regime: C
-  model_compare_scgen: A   # for AE→VAE single-delta (when wired)
+  pytorch_one_delta: A
 
-# Planned paired ablation queues (orchestrator tier1_paired)
 paired_queues:
   replicate_gene_scgen:
     baseline_id: A
     delta_field: gene_space
     delta_values: ["1k"]
-    note: "Replicate A vs B at chosen n_iters"
 
   replicate_gene_ood:
     baseline_id: C
     delta_field: gene_space
     delta_values: ["1k"]
-    note: "Replicate C vs D"
 
-  model_stack_scgen:
+  split_at_6619:
     baseline_id: A
-    delta_field: pipeline
-    delta_values: [tf_vae_fig5]
-    note: "Requires Stage 0 path in run_one_experiment; not active until wired"
-    enabled: false
+    delta_field: split
+    delta_values: [bunne_ood]
+
+  split_at_1k:
+    baseline_id: B
+    delta_field: split
+    delta_values: [bunne_ood]
 
   architecture_latent:
     baseline_id: A
     delta_field: latent_dim
     delta_values: [100]
-    note: "Single delta from A; keep 512 width"
 
   architecture_width:
     baseline_id: A
     delta_field: hidden_units
     delta_values: [[800, 800]]
-    note: "Match scGen paper width; single delta from A"
+
+  vae_kl_from_a:
+    baseline_id: A
+    delta_field: beta
+    delta_values: [0.00005]
+    note: "Single delta IF VAE sampling head exists; beta alone on plain AE is incomplete"
+    enabled: false
+
+  prediction_fig5_on_ae:
+    baseline_id: A
+    delta_field: prediction
+    delta_values: [fig5_arithmetic]
+    note: "Requires Fig5 recipe on PyTorch AE — not TF Stage 0 stack"
+    enabled: false
+
+  ood_seed:
+    baseline_id: C
+    delta_field: split_seed
+    delta_values: [1, 2, 3, 4]

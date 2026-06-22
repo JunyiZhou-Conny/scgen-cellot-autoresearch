@@ -12,6 +12,8 @@ Tiered hyperparameter search for the scGen vs CellOT species perturbation task, 
   # must contain: data/processed/arms/, cellot/.venv, scripts/
   ```
 
+See **`AGENT_PLAN.md`** for what the agent runs each session.
+
 ## Design: paired single-factor ablations
 
 Unlike the A–D grid, each experiment after Phase 0 has:

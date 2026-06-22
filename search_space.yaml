@@ -1,21 +1,24 @@
-# Tiered search — paired ablations after Phase 0 smoke.
+# Tiered search — paired ablations (one delta) + separate stack comparison.
 
-version: 2
+version: 3
 
 tier_order:
   - tier0_smoke
   - tier1_paired_gene
   - tier1_paired_split
-  - tier2_paired_model
-  - tier3_paired_architecture
+  - tier2a_paired_latent
+  - tier2b_paired_width
+  - tier2c_paired_vae
+  - tier2d_paired_prediction
   - tier4_paired_seed
+  # tier_stack_compare is OUT OF BAND — see baselines.yaml (multi-delta; not paired)
 
 stopping:
   max_experiments_total: 200
   max_experiments_per_tier: 50
   plateau_k: 10
   plateau_epsilon: 0.005
-  require_paired_baseline: true   # every non-smoke run must cite baseline_id + one delta
+  require_paired_baseline: true
 
 metrics:
   scgen:
@@ -25,11 +28,11 @@ metrics:
     primary: r_50
     report_always: [r2_all, r2_50, r2_100, r_100]
 
-# Phase 0: harness only (4 cells, confounded — not paired)
 tiers:
   tier0_smoke:
     mode: grid
-    description: "Validate harness — 4 smoke cells (legacy A-D layout)"
+    kind: harness
+    description: "Validate harness — 4 smoke cells (legacy layout; NOT one-delta)"
     n_iters: 5000
     eval_freq: 2500
     pipeline: cellot_ae_transport_scgen
@@ -45,7 +48,8 @@ tiers:
 
   tier1_paired_gene:
     mode: paired
-    description: "Replicate A→B and C→D with ONE delta (gene_space) each"
+    kind: one_delta
+    description: "ONE delta gene_space — replicate A→B and C→D"
     n_iters: 250000
     eval_freq: 2500
     queues:
@@ -54,46 +58,58 @@ tiers:
 
   tier1_paired_split:
     mode: paired
-    description: "A→C and B→D style — ONE delta (split) at fixed gene_space"
+    kind: one_delta
+    description: "ONE delta split — replicate A→C and B→D"
     n_iters: 250000
     eval_freq: 2500
     queues:
-      - name: split_at_6619
-        baseline_id: A
-        delta_field: split
-        delta_values: [bunne_ood]
-      - name: split_at_1k
-        baseline_id: B
-        delta_field: split
-        delta_values: [bunne_ood]
+      - split_at_6619
+      - split_at_1k
 
-  tier2_paired_model:
+  tier2a_paired_latent:
     mode: paired
-    description: "Arm-A-like baseline → single delta model stack (AE vs VAE+Fig5)"
-    n_iters: 250000
-    eval_freq: 2500
-    queues:
-      - model_stack_scgen
-
-  tier3_paired_architecture:
-    mode: paired
-    description: "Fix A baseline — one arch delta at a time (latent OR width, not both)"
+    kind: one_delta
+    description: "Baseline A — ONLY latent_dim 50→100 (PyTorch AE, same width, same transport_scgen)"
     n_iters: 250000
     eval_freq: 2500
     queues:
       - architecture_latent
-      - architecture_width
 
-  tier4_paired_seed:
+  tier2b_paired_width:
     mode: paired
-    description: "OOD baseline C — single delta split_seed"
+    kind: one_delta
+    description: "Baseline A — ONLY hidden_units 512→800 (same z=50, same transport_scgen)"
     n_iters: 250000
     eval_freq: 2500
     queues:
-      - name: ood_seed
-        baseline_id: C
-        delta_field: split_seed
-        delta_values: [1, 2, 3, 4]
+      - architecture_width
+
+  tier2c_paired_vae:
+    mode: paired
+    kind: one_delta
+    description: "Baseline A — ONLY add VAE/KL (beta>0); requires VAE head in CellOT AE"
+    n_iters: 250000
+    eval_freq: 2500
+    queues:
+      - vae_kl_from_a
+
+  tier2d_paired_prediction:
+    mode: paired
+    kind: one_delta
+    description: "Baseline A — ONLY prediction recipe → Fig5 arithmetic on SAME PyTorch AE"
+    n_iters: 250000
+    eval_freq: 2500
+    queues:
+      - prediction_fig5_on_ae
+
+  tier4_paired_seed:
+    mode: paired
+    kind: one_delta
+    description: "Baseline C — ONLY split_seed (OOD sensitivity)"
+    n_iters: 250000
+    eval_freq: 2500
+    queues:
+      - ood_seed
 
 arm_map:
   scgen:

@@ -240,7 +240,10 @@ def main() -> None:
 
     cfg["_tier"] = cfg.get("_tier", args.tier)
     if cfg.get("pipeline") == "tf_vae_fig5":
-        print("[error] pipeline tf_vae_fig5 not wired yet — enable after Stage 0 integration")
+        print("[error] pipeline tf_vae_fig5 is stack_compare — use Stage 0 manual path, not paired tier")
+        sys.exit(2)
+    if cfg.get("prediction") == "fig5_arithmetic":
+        print("[error] tier2d prediction not wired — implement Fig5 on PyTorch AE first")
         sys.exit(2)
     arm = resolve_arm(cfg["split"], cfg["gene_space"], space)
     eid = exp_id_from_config(cfg)

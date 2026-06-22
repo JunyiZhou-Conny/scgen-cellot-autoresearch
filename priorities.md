@@ -9,9 +9,13 @@ The A–D grid confounds multiple knobs. Autoresearch must use **paired ablation
 - Log `baseline_id`, `delta_field`, `delta_value` in `experiments.csv`.
 - Agent **must** read prior paired results before proposing the next run.
 
-Stage 0 vs Arm A failed as a strict ablation because **many** things changed at once (VAE vs AE, 800 vs 512, z=100 vs 50, Fig5 vs transport_scgen). Autoresearch should eventually run:
+## Stage 0 vs Arm A → `stack_compare` (NOT Tier 2 paired)
 
-> baseline = Arm A config → delta = `model_stack: tf_vae_fig5` (everything else fixed)
+Changes **simultaneously:** TF/PyTorch, VAE/AE, 800/512, z=100/50, Fig5/transport_scgen.
+
+Use only to ask: *"How far apart are the paper stack and CellOT stack?"* — not *"which knob mattered?"*
+
+True model ablations are **tier2a–2d** on PyTorch baseline A (one delta each).
 
 ---
 
