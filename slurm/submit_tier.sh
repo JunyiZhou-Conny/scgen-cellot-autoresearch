@@ -38,7 +38,8 @@ PY
 
 for cfg in "${CONFIGS[@]}"; do
   echo "[submit] $cfg"
-  sbatch slurm/experiment.sbatch "$cfg"
+  sbatch --chdir="$AUTO_ROOT" --export=ALL,ABLATION_ROOT="${ABLATION_ROOT}" \
+    slurm/experiment.sbatch "$cfg"
 done
 
 echo "Submitted ${#CONFIGS[@]} jobs. Monitor: squeue -u \$USER"
