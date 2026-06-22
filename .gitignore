@@ -1,0 +1,17 @@
+# Run artifacts
+results/runs/
+results/*.png
+configs/generated/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.python-version
+
+# OS
+.DS_Store
+
+# Keep logs structure but ignore large logs
+results/logs/*.out
+results/logs/*.err

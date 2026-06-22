@@ -1,0 +1,110 @@
+# Tiered search space — edit tier order and grids here.
+# See program.md for research policy. User priority notes go in priorities.md.
+
+version: 1
+
+# Ordered list: orchestrator runs tiers in this sequence until stop rules fire.
+tier_order:
+  - tier0_smoke
+  - tier1_screen
+  - tier2_pipeline
+  - tier3_architecture
+  - tier4_seed
+
+stopping:
+  max_experiments_total: 200
+  max_experiments_per_tier: 50
+  plateau_k: 10              # stop tier if no improvement in K runs
+  plateau_epsilon: 0.005     # on primary metric (absolute)
+  require_all_tier_cells: true  # tier1: must hit every (split × gene) before tier3
+
+# Primary metric per eval regime (lower-is-better not used; higher r is better)
+metrics:
+  scgen:
+    primary: r2_all
+    secondary: [r_50, r_all]
+  bunne_ood:
+    primary: r_50
+    secondary: [r2_all, r_all]
+
+# ---------------------------------------------------------------------------
+# Priority intuition (from ablation A–D — adjust in priorities.md):
+#   1. split / eval regime     (largest effect)
+#   2. gene space              (second)
+#   3. pipeline (AE vs VAE vs OT)
+#   4. architecture (latent, width)
+#   5. split seed / HVG method (last)
+# ---------------------------------------------------------------------------
+
+tiers:
+  tier0_smoke:
+    description: "Phase 0 — validate harness; 4 cells × 5k iters"
+    n_iters: 5000
+    eval_freq: 2500
+    train_mode: smoke
+    pipeline: cellot_ae_transport_scgen
+    grid:
+      split: [scgen, bunne_ood]
+      gene_space: [6619, 1k]
+    fixed:
+      hidden_units: [512, 512]
+      latent_dim: 50
+      beta: 0.0
+      dropout: 0.0
+      split_seed: 0
+
+  tier1_screen:
+    description: "Exhaust split × gene_space at screen budget before architecture sweeps"
+    n_iters: 50000
+    eval_freq: 5000
+    train_mode: screen
+    pipeline: cellot_ae_transport_scgen
+    grid:
+      split: [scgen, bunne_ood]
+      gene_space: [6619, 1k]
+    fixed:
+      hidden_units: [512, 512]
+      latent_dim: 50
+      beta: 0.0
+      dropout: 0.0
+      split_seed: 0
+
+  tier2_pipeline:
+    description: "Compare prediction stacks at best tier1 cells per regime"
+    n_iters: 250000
+    eval_freq: 2500
+    train_mode: full
+    grid:
+      pipeline: [cellot_ae_transport_scgen]  # add tf_vae_fig5 when Stage 0 path is wired
+    # split + gene_space inherited from tier1 winners (orchestrator picks top per block)
+
+  tier3_architecture:
+    description: "Architecture sweep on fixed pipeline + fixed tier1 cell"
+    n_iters: 250000
+    eval_freq: 2500
+    train_mode: full
+    grid:
+      latent_dim: [50, 100]
+      hidden_units: [[512, 512], [800, 800]]
+    fixed:
+      beta: 0.0
+      dropout: 0.0
+
+  tier4_seed:
+    description: "OOD split seeds only — lowest priority"
+    n_iters: 250000
+    eval_freq: 2500
+    train_mode: full
+    grid:
+      split_seed: [0, 1, 2, 3, 4]
+    applies_when:
+      split: bunne_ood
+
+# Maps (split, gene_space) → ablation arm h5ad (Phase 0–1)
+arm_map:
+  scgen:
+    "6619": A
+    "1k": B
+  bunne_ood:
+    "6619": C
+    "1k": D
