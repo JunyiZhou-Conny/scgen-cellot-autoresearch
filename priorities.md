@@ -60,9 +60,10 @@ True model ablations are **tier2a–2d** on PyTorch baseline A (one delta each).
 |----------|------|-----|--------------|
 | **1** | **Split / rat in train** | Largest effect (A/C, B/D) | Fix genes → paired ablation on split only (after baselines replicated) |
 | **2** | **Gene space** | Effect **sign flips** by split (A vs B ≠ C vs D) | **Always** pair within same split; report all metrics (r² all, r_50, r² 50/100) |
-| **3** | **Model stack** (AE vs VAE+Fig5) | Stage 0 vs A motivation | Single delta on fixed Arm-A-like baseline |
-| **4** | **Architecture** (width, latent, beta) | Secondary within fixed stack | One delta at a time from tier-3 baseline |
-| **5** | **Split seed / HVG method** | Lowest; only after 1–4 plateau | OOD-only paired seeds |
+| **3** | **Architecture (PyTorch, one knob)** | tier2a latent, tier2b width from A |
+| **3b** | **VAE / prediction on same AE** | tier2c, tier2d — blocked until coded |
+| **—** | **Stack compare (multi-delta)** | Stage 0 manual — NOT causal ablation |
+| **5** | **Split seed** | tier4 OOD only |
 
 ---
 
