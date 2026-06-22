@@ -1,44 +1,51 @@
-# Autoresearch program — paired single-factor ablations
+# Autoresearch program — autonomous cluster paired ablations
 
-Read **`AGENT_PLAN.md`** for the full step-by-step agent workflow.
+Read **`AGENT_PLAN.md`** for the operational workflow. This file is the policy.
 
-## Golden rule
+## Mission
 
-**Exactly one delta** between baseline and experiment — except:
-- `tier0_smoke` (harness grid)
-- `stack_compare` / Stage 0 (manual multi-delta; see `baselines.yaml`)
+Not "run jobs" — **inform research intuition**. Decompose the scGen↔CellOT cross-species
+gap into causal levers (split, gene space, model knobs), each conditioned on the split,
+with confidence. Deliverable: **`results/intuitions.md`**.
 
-**Stage 0 vs Arm A is NOT one delta.** It swaps TF/PyTorch, VAE/AE, 800/512, z=100/50, Fig5/transport_scgen together.
+## One loop
 
-## Agent checklist (each session)
+Everything runs on the **cluster** through `autoresearch.py`, which drives
+`orchestrator.py` → SLURM array → `run_one_experiment.py`, then `reflect.py` →
+`synthesize.py`.
 
-1. `python prepare.py`
-2. `python compare_baselines.py`
-3. Read `results/insights.md` + `experiments.csv`
-4. Run next pending tier from `search_space.yaml` → `tier_order`
-5. State hypothesis (all metrics) **before** run
-6. `python orchestrator.py --tier <TIER>` or `bash slurm/submit_tier.sh <TIER>`
-7. `python analyze.py` + append `results/insights.md`
+- **`scgen-cellot-ablation`** (`ABLATION_ROOT`): data, CellOT, train/predict scripts
+- **`scgen-cellot-autoresearch`** (this repo): tiers, orchestration, fairshare policy, results
+- **`baselines.yaml`**: frozen prior (Mac) numbers — replication targets, not a pipeline
 
-## Tier map (one-delta only)
+## Golden rules
 
-| Tier | Single delta | Baseline |
-|------|--------------|----------|
-| tier1_paired_gene | `gene_space` | A, C |
-| tier1_paired_split | `split` | A, B |
-| tier2a_paired_latent | `latent_dim` → 100 | A |
-| tier2b_paired_width | `hidden_units` → [800,800] | A |
-| tier2c_paired_vae | VAE/KL | A (blocked) |
-| tier2d_paired_prediction | Fig5 on same AE | A (blocked) |
-| tier4_paired_seed | `split_seed` | C |
+1. **Exactly one delta** between baseline and experiment (except `tier0_smoke`).
+2. **Never globalize across splits** — every intuition names its split.
+3. **Be a good cluster citizen** — keep fairshare near/above ~0.5: use `serial_requeue`
+   (half cost) + checkpoint/resume, `test` (free) for smoke, CPU not GPU, right-sized mem,
+   capped concurrency. Don't idle the share either: the loop keeps working to the budget.
+4. **Reflect before advancing** — `reflect.py` runs every tier; anomalies (replication
+   drift) are flagged and surfaced, never silently dropped.
+5. **Infra may be optimized, science may not** — tune `cluster.yaml`, never the deltas.
 
-**Out of band:** Stage 0 = `stack_compare` in `baselines.yaml` (manual).
+## Continuous work, with brakes
+
+- **Continue:** the loop advances tiers automatically and (with `--explore`) runs
+  reflection's proposed follow-ups, so the lab share is not left idle.
+- **Stop:** ladder complete, `max_experiments_total`, `--max-hours`, or fairshare floor.
+- **Pause + reflect:** the `REFLECT` phase after each tier is the built-in checkpoint —
+  read `results/insights.md` / `results/findings.json` and decide whether to keep going,
+  add `--explore`, or stop.
 
 ## Commands
 
 ```bash
-export ABLATION_ROOT=/path/to/scgen-cellot-ablation
-python prepare.py
-python compare_baselines.py
-python orchestrator.py --tier tier2a_paired_latent --dry-run
+export ABLATION_ROOT=/n/holylabs/.../scgen-cellot-ablation
+export FASRC_ACCOUNT=mooney_lab
+
+python autoresearch.py --status      # where are we?
+python autoresearch.py --dry-run     # plan the whole ladder, submit nothing
+sbatch slurm/run_driver.sbatch       # run the loop as a cheap cluster job
+python autoresearch.py --once        # advance exactly one tier (single session)
 ```

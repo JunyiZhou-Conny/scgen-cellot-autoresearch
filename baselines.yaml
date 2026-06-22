@@ -132,15 +132,13 @@ paired_queues:
     baseline_id: A
     delta_field: beta
     delta_values: [0.00005]
-    note: "Single delta IF VAE sampling head exists; beta alone on plain AE is incomplete"
-    enabled: false
+    note: "beta>0 enables VAE encoder (mu/logvar + KL); scGen paper KL weight"
 
   prediction_fig5_on_ae:
     baseline_id: A
     delta_field: prediction
     delta_values: [fig5_arithmetic]
-    note: "Requires Fig5 recipe on PyTorch AE — not TF Stage 0 stack"
-    enabled: false
+    note: "Fig5 latent blend on same PyTorch AE — scripts/cellot_predict.py"
 
   ood_seed:
     baseline_id: C

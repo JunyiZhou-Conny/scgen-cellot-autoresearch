@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import argparse
-import csv
 import hashlib
 import json
 import os
@@ -14,6 +13,8 @@ import time
 from pathlib import Path
 
 import yaml
+
+import schema
 
 ROOT = Path(__file__).resolve().parent
 
@@ -63,6 +64,9 @@ def write_train_config(run_dir: Path, abl: Path, arm: str, cfg: dict) -> Path:
     n_iters = cfg.get("n_iters", tier_cfg.get("n_iters", 5000))
     eval_freq = cfg.get("eval_freq", tier_cfg.get("eval_freq", max(2500, n_iters // 2)))
     hu = cfg.get("hidden_units", [512, 512])
+    # device is resolved from cluster.yaml by the sbatch wrapper (CELLOT_DEVICE);
+    # cpu is the fairshare-correct default for these small AEs.
+    device = os.environ.get("CELLOT_DEVICE", cfg.get("device", "cpu"))
     text = f"""data:
   type: cell
   path: {h5ad}
@@ -92,7 +96,7 @@ training:
   eval_freq: {int(eval_freq)}
   logs_freq: 250
   n_iters: {int(n_iters)}
-device: cpu
+device: {device}
 """
     out = run_dir / "train_config.yaml"
     out.write_text(text)
@@ -111,21 +115,20 @@ def run_train(abl: Path, run_dir: Path, train_cfg: Path) -> None:
     )
 
 
-def run_predict_eval(abl: Path, run_dir: Path, arm: str) -> dict:
+def run_predict_eval(abl: Path, run_dir: Path, arm: str, cfg_exp: dict | None = None) -> dict:
+    sys.path.insert(0, str(abl / "scripts"))
     sys.path.insert(0, str(abl / "cellot"))
     import anndata as ad
     import numpy as np
     import pandas as pd
     import torch
     from scipy import sparse, stats
-    from torch.utils.data import DataLoader
 
     import scanpy as sc
-    from cellot.data.cell import AnnDataDataset
     from cellot.models import load_autoencoder_model
-    from cellot.models.ae import compute_scgen_shift
-    from cellot.transport import transport_scgen
     from cellot.utils import load_config
+
+    from cellot_predict import predict_fig5_arithmetic, predict_transport_scgen
 
     h5ad_path = abl / "data/processed/arms" / ARM_H5AD[arm]
     src_m, tgt_m = ARM_MANIFEST[arm]
@@ -143,27 +146,18 @@ def run_predict_eval(abl: Path, run_dir: Path, arm: str) -> dict:
     model, _ = load_autoencoder_model(cfg, restore=run_dir / "cache/model.pt", input_dim=adata.n_vars)
     model.eval()
 
-    train = adata[adata.obs["split"] == "train"].copy()
-    if sparse.issparse(train.X):
-        train.X = train.X.toarray()
-    compute_scgen_shift(model, AnnDataDataset(train), labels=train.obs[cfg.data.condition])
+    prediction = (cfg_exp or {}).get("prediction", "transport_scgen")
+    if prediction == "fig5_arithmetic":
+        pred_arr, n_fig5 = predict_fig5_arithmetic(model, adata, random_state=0)
+        mu_pred = pred_arr.mean(axis=0)
+        n_pred_cells = n_fig5
+    else:
+        train = adata[adata.obs["split"] == "train"].copy()
+        pred_arr = predict_transport_scgen(model, source, cfg, train)
+        n_pred_cells = int(pred_arr.shape[0])
+        mu_pred = pred_arr.mean(axis=0)
 
-    loader = DataLoader(AnnDataDataset(source.copy()), batch_size=len(source), shuffle=False)
-    inputs = next(iter(loader))
-    with torch.no_grad():
-        pred = transport_scgen(model, inputs, source=cfg.data.source, target=cfg.data.target, decode=True)
-
-    pred_adata = ad.AnnData(
-        pred.detach().numpy() if hasattr(pred, "detach") else np.asarray(pred),
-        obs=source.obs.copy(),
-        var=source.var.copy(),
-    )
-    pred_adata.write_h5ad(run_dir / "predictions.h5ad")
-    target.write_h5ad(run_dir / "targets.h5ad")
-
-    common = pred_adata.var_names.intersection(target.var_names)
-    mu_pred = np.asarray(pred_adata[:, common].X.mean(axis=0)).ravel()
-    mu_true = np.asarray(target[:, common].X.mean(axis=0)).ravel()
+    mu_true = np.asarray(target.X.mean(axis=0)).ravel()
     r_all = float(stats.pearsonr(mu_pred, mu_true).statistic)
     r2_all = r_all**2
 
@@ -177,7 +171,7 @@ def run_predict_eval(abl: Path, run_dir: Path, arm: str) -> dict:
         sc.tl.rank_genes_groups(rat, groupby="condition", reference="unst", method="wilcoxon", use_raw=False)
         markers = sc.get.rank_genes_groups_df(rat, group="LPS6")["names"].astype(str)
 
-    genes = pd.Index(common)
+    genes = pd.Index(ref.var_names)
 
     def subset(n: int) -> tuple[float, float]:
         sel = [g for g in markers[:n] if g in genes]
@@ -191,7 +185,8 @@ def run_predict_eval(abl: Path, run_dir: Path, arm: str) -> dict:
     metrics = {
         "arm": arm,
         "genes": int(len(genes)),
-        "n_pred_cells": int(pred_adata.n_obs),
+        "prediction": prediction,
+        "n_pred_cells": n_pred_cells,
         "n_true_cells": int(target.n_obs),
         "r_all": r_all,
         "r2_all": r2_all,
@@ -202,13 +197,6 @@ def run_predict_eval(abl: Path, run_dir: Path, arm: str) -> dict:
     }
     (run_dir / "metrics.json").write_text(json.dumps(metrics, indent=2))
     return metrics
-
-
-def append_csv(row: dict) -> None:
-    csv_path = ROOT / "results/experiments.csv"
-    with open(csv_path, "a", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=row.keys())
-        w.writerow(row)
 
 
 def main() -> None:
@@ -242,11 +230,11 @@ def main() -> None:
     if cfg.get("pipeline") == "tf_vae_fig5":
         print("[error] pipeline tf_vae_fig5 is stack_compare — use Stage 0 manual path, not paired tier")
         sys.exit(2)
-    if cfg.get("prediction") == "fig5_arithmetic":
-        print("[error] tier2d prediction not wired — implement Fig5 on PyTorch AE first")
-        sys.exit(2)
     arm = resolve_arm(cfg["split"], cfg["gene_space"], space)
     eid = exp_id_from_config(cfg)
+    if schema.has_ok(eid):
+        print(f"[skip] {eid} already completed ok (idempotent re-run)")
+        return
     run_dir = ROOT / "results/runs" / f"{eid}_{cfg['split']}_{cfg['gene_space']}"
     run_dir.mkdir(parents=True, exist_ok=True)
     (run_dir / "experiment.json").write_text(json.dumps(cfg, indent=2))
@@ -259,7 +247,7 @@ def main() -> None:
         train_cfg = write_train_config(run_dir, abl, arm, cfg)
         (run_dir / "config.yaml").write_text(train_cfg.read_text())
         run_train(abl, run_dir, train_cfg)
-        metrics = run_predict_eval(abl, run_dir, arm)
+        metrics = run_predict_eval(abl, run_dir, arm, cfg)
     except Exception as exc:
         status = f"error:{type(exc).__name__}"
         err_msg = str(exc)
@@ -275,6 +263,7 @@ def main() -> None:
         "split": cfg["split"],
         "gene_space": cfg["gene_space"],
         "pipeline": cfg.get("pipeline", "cellot_ae_transport_scgen"),
+        "prediction": cfg.get("prediction", "transport_scgen"),
         "latent_dim": cfg.get("latent_dim", 50),
         "hidden_units": str(hu),
         "beta": cfg.get("beta", 0.0),
@@ -293,7 +282,7 @@ def main() -> None:
         "wall_sec": round(wall, 1),
         "run_dir": str(run_dir.relative_to(ROOT)),
     }
-    append_csv(row)
+    schema.append_row(row)
     print(json.dumps(row, indent=2))
     if status != "ok":
         sys.exit(1)

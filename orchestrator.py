@@ -13,6 +13,8 @@ from pathlib import Path
 
 import yaml
 
+import schema
+
 ROOT = Path(__file__).resolve().parent
 
 
@@ -27,13 +29,7 @@ def load_baselines() -> dict:
 
 
 def load_experiments() -> list[dict]:
-    csv_path = ROOT / "results/experiments.csv"
-    if not csv_path.exists():
-        return []
-    import csv
-
-    with open(csv_path) as f:
-        return list(csv.DictReader(f))
+    return schema.read_rows()
 
 
 def expand_tier_grid(tier_name: str, space: dict) -> list[dict]:
@@ -141,25 +137,40 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--tier", required=True, help="e.g. tier0_smoke or tier1_paired_gene")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument(
+        "--write-configs",
+        action="store_true",
+        help="Write pending config JSONs and print paths (for parallel sbatch)",
+    )
     ap.add_argument("--max", type=int, default=0, help="max runs this invocation (0=all pending)")
     args = ap.parse_args()
+
+    # In --write-configs mode, stdout must contain ONLY config paths (it feeds the SLURM
+    # array manifest), so route all diagnostics to stderr.
+    def info(*a):
+        print(*a, file=sys.stderr if args.write_configs else sys.stdout)
 
     space = load_space()
     baselines_doc = load_baselines()
     if args.tier not in space["tiers"]:
-        print(f"Unknown tier: {args.tier}")
+        info(f"Unknown tier: {args.tier}")
         sys.exit(1)
 
     exps = load_experiments()
     all_cfg = expand_tier(args.tier, space, baselines_doc)
     pending = [c for c in all_cfg if not already_done(c, exps)]
 
-    print(f"=== orchestrator tier={args.tier} mode={space['tiers'][args.tier].get('mode','grid')} ===")
-    print(f"Pending configs: {len(pending)}")
+    info(f"=== orchestrator tier={args.tier} mode={space['tiers'][args.tier].get('mode','grid')} ===")
+    info(f"Pending configs: {len(pending)}")
 
     stop = space["stopping"]
     if sum(1 for e in exps if e.get("status") == "ok") >= stop.get("max_experiments_total", 9999):
-        print("[stop] max_experiments_total reached")
+        info("[stop] max_experiments_total reached")
+        sys.exit(0)
+
+    tier_ok = sum(1 for e in exps if e.get("tier") == args.tier and e.get("status") == "ok")
+    if tier_ok >= stop.get("max_experiments_per_tier", 9999):
+        info(f"[stop] max_experiments_per_tier reached for {args.tier} ({tier_ok})")
         sys.exit(0)
 
     n_run = len(pending) if args.max == 0 else min(args.max, len(pending))
@@ -169,15 +180,21 @@ def main() -> None:
             if cfg.get("baseline_id")
             else f"split={cfg['split']} gene_space={cfg['gene_space']}"
         )
-        cmd = [sys.executable, str(ROOT / "run_one_experiment.py"), "--config", str(write_temp_config(cfg))]
-        print(f"[{i+1}/{n_run}] {label} n_iters={cfg['n_iters']}")
+        path = write_temp_config(cfg)
+        if args.write_configs:
+            print(path)
+            continue
+        cmd = [sys.executable, str(ROOT / "run_one_experiment.py"), "--config", str(path)]
+        info(f"[{i+1}/{n_run}] {label} n_iters={cfg['n_iters']}")
         if args.dry_run:
-            print("  ", " ".join(cmd))
+            info("  " + " ".join(cmd))
             continue
         subprocess.run(cmd, check=False)
 
     if args.dry_run:
-        print("(dry-run — no jobs executed)")
+        info("(dry-run — no jobs executed)")
+    elif args.write_configs and not pending[:n_run]:
+        pass  # nothing pending
 
 
 if __name__ == "__main__":

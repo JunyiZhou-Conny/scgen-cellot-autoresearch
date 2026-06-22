@@ -48,16 +48,27 @@ def main() -> None:
 
     (ROOT / "results").mkdir(parents=True, exist_ok=True)
     (ROOT / "results/runs").mkdir(parents=True, exist_ok=True)
-    csv = ROOT / "results/experiments.csv"
-    if not csv.exists():
-        csv.write_text(
-            "exp_id,tier,baseline_id,delta_field,delta_value,split,gene_space,pipeline,"
-            "latent_dim,hidden_units,beta,split_seed,n_iters,arm,status,r_all,r2_all,"
-            "r_50,r2_50,r_100,r2_100,n_pred_cells,n_true_cells,wall_sec,run_dir\n"
+    (ROOT / "results/logs").mkdir(parents=True, exist_ok=True)
+
+    import schema
+
+    csv_path = schema.ensure_csv()
+    print(f"OK  {csv_path.name} ({len(schema.read_rows())} rows, canonical schema)")
+
+    # Surface the resolved cluster policy so the agent sees the fairshare-aware plan.
+    try:
+        import clusterlib
+
+        smoke = clusterlib.resolve_tier_resources("tier0_smoke")
+        full = clusterlib.resolve_tier_resources("tier1_paired_gene")
+        print(
+            f"OK  cluster policy: device={full['device']} "
+            f"smoke[{smoke['partition']} {smoke['cpus']}cpu {smoke['mem']}] "
+            f"full[{full['partition']} {full['cpus']}cpu {full['mem']} {full['time']}] "
+            f"max_concurrent={clusterlib.budget('max_concurrent_jobs')}"
         )
-        print(f"OK  created {csv.name}")
-    else:
-        print(f"OK  {csv.name} exists")
+    except Exception as exc:  # cluster.yaml optional for pure-local smoke
+        print(f"HINT  cluster.yaml not resolved ({exc}); using SLURM defaults")
     print("Done.")
 
 

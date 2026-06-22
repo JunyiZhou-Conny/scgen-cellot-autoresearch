@@ -1,0 +1,59 @@
+# Cluster execution policy — FASRC Cannon (SLURM).
+# Single source of truth for partitions, resources, and the fairshare-aware budget.
+# Every value can be overridden by an env var (see ENV column in AGENT_PLAN.md).
+#
+# Why these choices (FASRC fairshare, https://docs.rc.fas.harvard.edu/kb/fairshare):
+#   - Lab "gratis" share ~= 250 cores. Fairshare f: >0.5 under-using, 0.5 on-target, <0.5 over-using.
+#     Goal = keep the lab productive (don't idle the share) WITHOUT tanking f (don't burst-overuse).
+#   - serial_requeue charges HALF (0.5/core, 0.125/GB) and has the most capacity, but is preemptible.
+#     We checkpoint every cache_freq iters and resume from cache/last.pt, so preemption ~= free.
+#   - test partition charges NOTHING (12h, <=5 jobs) -> use it for smoke / env checks.
+#   - GPU eats fairshare 200-500x faster than CPU. scGen AEs are tiny 512x512 MLPs, so CPU is the
+#     fairshare-correct choice. device: cpu is intentional, not a limitation.
+
+version: 1
+site: fasrc_cannon
+
+# SLURM account (lab). Empty -> SLURM default. Override: FASRC_ACCOUNT=mooney_lab
+account: ""
+device: cpu                 # cpu|cuda. Keep cpu unless a tier is proven compute-bound enough to justify GPU fairshare.
+
+# Default per-job resources (right-sized to minimize fairshare; mem is charged per-GB).
+defaults:
+  partition: serial_requeue
+  cpus: 4
+  mem: 16G
+  time: "1-00:00:00"        # generous; jobs checkpoint+resume so this is a safety ceiling, not a target
+  constraint: ""            # optional CPU-arch pin for requeue homogeneity, e.g. "intel"
+
+# Budget / concurrency guards so we neither flood the scheduler nor idle the share.
+budget:
+  max_concurrent_jobs: 8    # array throttle (%K) AND squeue cap. 8*4 = 32 cores ~= 13% of a 250-core share.
+  max_pending_jobs: 24      # refuse to queue more than this many of OUR jobs at once
+  poll_interval_sec: 120    # how often the driver polls squeue + experiments.csv
+  fairshare_floor: 0.25     # advisory: if `sshare` score < this (over-using >3:1), the driver slows down
+  max_retries_per_run: 3    # bounded auto-retry for failed/preempted runs before flagging for the agent
+
+# Per-tier resource overrides. "kind" lets a whole class of tiers share a profile.
+# Resolution order for a tier: tiers.<name>  ->  tiers.<kind>  ->  defaults.
+tiers:
+  tier0_smoke:
+    partition: test         # zero fairshare cost, fast turnaround; ideal for harness validation
+    cpus: 2
+    mem: 8G
+    time: "02:00:00"
+  one_delta_full:           # kind: every 250k single-delta tier (tier1*, tier2*, tier4*)
+    partition: serial_requeue
+    cpus: 4
+    mem: 16G
+    time: "1-00:00:00"
+
+# Map tier name -> kind (so resource profiles apply without repeating them per tier).
+kind_of:
+  tier1_paired_gene: one_delta_full
+  tier1_paired_split: one_delta_full
+  tier2a_paired_latent: one_delta_full
+  tier2b_paired_width: one_delta_full
+  tier2c_paired_vae: one_delta_full
+  tier2d_paired_prediction: one_delta_full
+  tier4_paired_seed: one_delta_full

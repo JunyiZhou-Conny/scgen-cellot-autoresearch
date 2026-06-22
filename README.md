@@ -1,68 +1,79 @@
 # scgen-cellot-autoresearch
 
-Tiered hyperparameter search for the scGen vs CellOT species perturbation task, inspired by [karpathy/autoresearch](https://github.com/karpathy/autoresearch).
+Autonomous, fairshare-aware hyperparameter/ablation search for the scGen vs CellOT
+species-perturbation task, inspired by [karpathy/autoresearch](https://github.com/karpathy/autoresearch).
 
-**Phase 0:** validate harness with smoke runs (5k iters) over the four known `(split × gene_space)` cells.
+It runs a self-pacing loop on the FASRC Cannon cluster — **submit → watch → reflect →
+decide → continue → synthesize** — whose destination is a research-intuition report:
+`results/intuitions.md`.
 
 ## Prerequisites
 
-- Cloned ablation repo with data + CellOT venv:
-  ```bash
-  export ABLATION_ROOT="/path/to/scgen-cellot-ablation"
-  # must contain: data/processed/arms/, cellot/.venv, scripts/
-  ```
+```bash
+export ABLATION_ROOT="/path/to/scgen-cellot-ablation"   # data + CellOT venv + scripts
+export FASRC_ACCOUNT="your_lab"                          # SLURM account (fairshare)
+```
 
-See **`AGENT_PLAN.md`** for what the agent runs each session.
+The ablation repo must contain `data/processed/arms/`, `data/manifests/`,
+`cellot/.venv`, and `scripts/`. See **`AGENT_PLAN.md`** for the full workflow.
+
+## Run it
+
+```bash
+python prepare.py                       # env + schema + cluster-policy check
+python autoresearch.py --dry-run        # preview the whole ladder (submits nothing)
+sbatch slurm/run_driver.sbatch          # run the loop as a cheap cluster job
+# or, in a tmux session:
+python autoresearch.py --loop
+```
+
+Monitor:
+
+```bash
+python autoresearch.py --status         # ladder progress, fairshare, queue depth
+tail -f results/insights.md             # reflection journal
+cat results/intuitions.md               # the deliverable
+```
 
 ## Design: paired single-factor ablations
 
-Unlike the A–D grid, each experiment after Phase 0 has:
+Each experiment after smoke changes **exactly one** field from a frozen baseline
+(`baseline_id` + `delta_field` + `delta_value`). See `priorities.md`, `baselines.yaml`,
+`program.md`, and `search_space.yaml`.
 
-- `baseline_id` + `delta_field` + `delta_value` (exactly one change)
-- See `priorities.md`, `baselines.yaml`, `program.md`
+## Cluster discipline (FASRC fairshare)
 
-```bash
-python compare_baselines.py          # A–D reference + live deltas
-python orchestrator.py --tier tier1_paired_gene --dry-run
-```
+All SLURM resources come from **`cluster.yaml`** (one policy for the whole system):
 
-## Quick start (local smoke)
+- smoke → `test` (zero fairshare cost); full 250k → `serial_requeue` (half cost) with
+  checkpoint/resume so preemption is ~free
+- **CPU, not GPU** (GPU costs 200–500× fairshare for these tiny MLPs)
+- right-sized cpu/mem, capped concurrency (job array `%K`), and an `sshare` floor that
+  makes the loop back off if the lab over-uses its share
 
-```bash
-cd scgen-cellot-autoresearch
-python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-
-export ABLATION_ROOT="$HOME/Desktop/scGen v.s. CellOT"   # adjust path
-
-python prepare.py
-python orchestrator.py --tier tier0_smoke --dry-run   # preview queue (4 configs)
-python orchestrator.py --tier tier0_smoke --max 1     # run one smoke experiment
-python analyze.py
-```
-
-## Cluster
-
-```bash
-export ABLATION_ROOT=/n/holylabs/mooney_lab/Lab/junyizhou/speciesOT/scgen-cellot-ablation
-bash slurm/submit_tier.sh tier0_smoke
-```
+Override per session with `FASRC_*` env vars (no file edits).
 
 ## Layout
 
 | File | Role |
 |------|------|
-| `program.md` | Agent/human research policy (edit priorities here) |
-| `search_space.yaml` | Tier definitions, grids, stop rules |
-| `prepare.py` | Fixed checks (do not modify in agent loops) |
-| `run_one_experiment.py` | One config → train → predict → eval → log |
-| `orchestrator.py` | Queue tier, respect stop rules |
-| `analyze.py` | Leaderboard + summary |
-| `results/experiments.csv` | Append-only run log |
+| `autoresearch.py` | **autonomous loop**: submit → watch → triage → reflect → decide → stop |
+| `cluster.yaml` / `clusterlib.py` | fairshare-aware budget + per-tier SLURM resources |
+| `search_space.yaml` | tier definitions, grids, stop rules |
+| `baselines.yaml` | frozen prior (Mac) arms A–D = replication targets |
+| `orchestrator.py` | expand a tier into pending configs (paired or grid) |
+| `run_one_experiment.py` | one config → train → predict → eval → log (idempotent) |
+| `reflect.py` | per-tier analysis → `results/findings.json` + `insights.md` |
+| `synthesize.py` | aggregate → `results/intuitions.md` (the deliverable) |
+| `schema.py` | canonical `experiments.csv` schema + safe read/append/migrate |
+| `prepare.py` | fixed env/schema checks (do not modify in loops) |
+| `triage_errors.py` | surface failed-run hints for the agent |
+| `slurm/` | `experiment.sbatch` (requeue/resume), array submit, driver job, watcher |
 
 ## Repo relationship
 
-- **`scgen-cellot-ablation`** — frozen baseline (Arms A–D, paper narrative)
-- **`scgen-cellot-autoresearch`** — exploratory search (this repo)
+- **`scgen-cellot-ablation`** — frozen baseline (Arms A–D, paper narrative, data + CellOT)
+- **`scgen-cellot-autoresearch`** — exploratory autonomous search (this repo)
 
-Do not commit large checkpoints; `results/runs/` is gitignored.
+`results/runs/`, `configs/generated/`, and SLURM logs are gitignored.
+`results/findings.json` and `results/intuitions.md` are generated by the loop.

@@ -19,6 +19,9 @@ stopping:
   plateau_k: 10
   plateau_epsilon: 0.005
   require_paired_baseline: true
+  # reflect.py thresholds:
+  replication_epsilon: 0.02   # |live - prior arm| within this => "replicated" (CPU/seed drift tolerance)
+  seed_std_max: 0.02          # OOD seed-sweep std above this => flag low confidence + propose more seeds
 
 metrics:
   scgen:

@@ -1,13 +1,18 @@
-# Research priorities — from ablation A–D + Stage 0 vs Arm A
+# Research priorities — from prior ablation + cluster replication plan
+
+> **Operating model:** these priorities feed the autonomous loop in `AGENT_PLAN.md`
+> (`autoresearch.py`: submit → watch → reflect → decide → continue → synthesize). The
+> destination is `results/intuitions.md` — ranked, split-conditioned levers with effect
+> sizes and confidence. The "why" below is what makes those intuitions trustworthy.
 
 ## Core principle: **one delta per experiment**
 
-The A–D grid confounds multiple knobs. Autoresearch must use **paired ablations**:
+Autoresearch runs on the **cluster** only. Prior Arms A–D (local exploratory run) inform **what tier1 should reproduce** — see `baselines.yaml` for expected metrics.
 
-- Pick a **baseline config** (documented in `baselines.yaml`).
+Paired ablations:
+- Pick a **baseline config** (`baselines.yaml`).
 - Change **exactly one field** (`delta_field` / `delta_value`).
 - Log `baseline_id`, `delta_field`, `delta_value` in `experiments.csv`.
-- Agent **must** read prior paired results before proposing the next run.
 
 ## Stage 0 vs Arm A → `stack_compare` (NOT Tier 2 paired)
 
@@ -19,7 +24,9 @@ True model ablations are **tier2a–2d** on PyTorch baseline A (one delta each).
 
 ---
 
-## What we learned from Arms A–D (frozen reference)
+## What we learned from prior Arms A–D (reference for tier1 replication)
+
+These numbers are **expectations** — tier1 on cluster should reproduce them within ~ε.
 
 | Arm | Split | Genes | r² all | r (50) | r² (50) | r² (100) |
 |-----|-------|-------|--------|--------|---------|----------|
@@ -61,22 +68,19 @@ True model ablations are **tier2a–2d** on PyTorch baseline A (one delta each).
 | **1** | **Split / rat in train** | Largest effect (A/C, B/D) | Fix genes → paired ablation on split only (after baselines replicated) |
 | **2** | **Gene space** | Effect **sign flips** by split (A vs B ≠ C vs D) | **Always** pair within same split; report all metrics (r² all, r_50, r² 50/100) |
 | **3** | **Architecture (PyTorch, one knob)** | tier2a latent, tier2b width from A |
-| **3b** | **VAE / prediction on same AE** | tier2c, tier2d — blocked until coded |
+| **3b** | **VAE / prediction on same AE** | tier2c (beta→VAE), tier2d (Fig5 predict) |
 | **—** | **Stack compare (multi-delta)** | Stage 0 manual — NOT causal ablation |
 | **5** | **Split seed** | tier4 OOD only |
 
 ---
 
-## Agent orientation (more important than random search)
+## Agent orientation
 
-1. **Early tiers:** brute-force **paired grids** on priorities 1–2 (replicate A/B/C/D at full train budget).
-2. **Mid tiers:** read `results/insights.md` + `compare_baselines.py` — identify **sign flips** (e.g. HVG under scGen vs OOD).
-3. **Before each new experiment:** state hypothesis, baseline, single delta, expected direction.
-4. **Never** claim one knob is universally better — always condition on `split`.
-5. **Open questions** (for later mechanistic work):
-   - Why r² all > r² (50) > r² (100) in A/B (and similarly in C/D)?
-   - Why does HVG help OOD (C vs D) but hurt r² all under scGen split (A vs B)?
-   - Does VAE vs AE matter once split + genes are fixed?
+1. **tier0:** smoke only — confirm cluster env before any 250k run.
+2. **tier1:** replicate split + gene effects at full budget; compare to table above.
+3. **tier2+:** single-knob model ablations from baseline A.
+4. **Before each run:** state hypothesis, baseline, single delta, expected direction.
+5. **Never** claim one knob is universally better — always condition on `split`.
 
 ---
 
