@@ -239,6 +239,9 @@ def main() -> None:
         }
 
     cfg["_tier"] = cfg.get("_tier", args.tier)
+    if cfg.get("pipeline") == "tf_vae_fig5":
+        print("[error] pipeline tf_vae_fig5 not wired yet — enable after Stage 0 integration")
+        sys.exit(2)
     arm = resolve_arm(cfg["split"], cfg["gene_space"], space)
     eid = exp_id_from_config(cfg)
     run_dir = ROOT / "results/runs" / f"{eid}_{cfg['split']}_{cfg['gene_space']}"
@@ -263,6 +266,9 @@ def main() -> None:
     row = {
         "exp_id": eid,
         "tier": cfg["_tier"],
+        "baseline_id": cfg.get("baseline_id", ""),
+        "delta_field": cfg.get("delta_field", ""),
+        "delta_value": cfg.get("delta_value", ""),
         "split": cfg["split"],
         "gene_space": cfg["gene_space"],
         "pipeline": cfg.get("pipeline", "cellot_ae_transport_scgen"),

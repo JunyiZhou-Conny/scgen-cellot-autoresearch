@@ -12,6 +12,18 @@ Tiered hyperparameter search for the scGen vs CellOT species perturbation task, 
   # must contain: data/processed/arms/, cellot/.venv, scripts/
   ```
 
+## Design: paired single-factor ablations
+
+Unlike the A–D grid, each experiment after Phase 0 has:
+
+- `baseline_id` + `delta_field` + `delta_value` (exactly one change)
+- See `priorities.md`, `baselines.yaml`, `program.md`
+
+```bash
+python compare_baselines.py          # A–D reference + live deltas
+python orchestrator.py --tier tier1_paired_gene --dry-run
+```
+
 ## Quick start (local smoke)
 
 ```bash

@@ -1,41 +1,57 @@
-# Autoresearch program — species perturbation search
+# Autoresearch program — paired single-factor ablations
 
-You are running **tiered experiments** on cross-species LPS perturbation prediction.
-Inspired by [autoresearch](https://github.com/karpathy/autoresearch): fixed eval harness, bounded search space, every run logs one row.
+Inspired by [autoresearch](https://github.com/karpathy/autoresearch), adapted for species perturbation.
 
-## Fixed (do not change in experiment loops)
+## The problem with A–D
 
-- `prepare.py` — environment checks
-- `run_one_experiment.py` — contract for one run (you may extend tiers in YAML, not rewrite eval)
-- Ablation repo scripts under `$ABLATION_ROOT`
-- Unified eval: pseudobulk Pearson r / R² (`r_all`, `r2_all`, `r_50`, `r2_100`)
+Arms A–D moved **multiple knobs at once**. Only these pairs are strictly comparable:
 
-## Variable (search space)
+- **A vs B** — gene space only (scGen split)
+- **C vs D** — gene space only (Bunne OOD)
+- **A vs C**, **B vs D** — split only (fixed gene space)
 
-- Declared in `search_space.yaml` tiers
-- Human priority rationale in `priorities.md`
+Stage 0 vs Arm A is **not** one delta (VAE vs AE, width, z, prediction recipe).
 
-## Policy
+## Your job as agent
 
-1. **Run tiers in order** (`tier_order` in YAML). Finish `tier0_smoke` before `tier1_screen`.
-2. **Exhaust Tier 1 grid** (split × gene_space) before Tier 3 architecture sweeps.
-3. **One primary metric per regime:**
-   - `scgen` split → optimize `r2_all`
-   - `bunne_ood` → optimize `r_50` (matches Bunne `species.csv` naming trap)
-4. **Stop when:** tier grid complete, plateau (see YAML), or `max_experiments_*` hit.
-5. **Do not** claim paper replication — report **trends and sensitivity**.
-6. After each tier, run `python analyze.py` and append 3 bullets to `results/insights.md`.
+1. Read `priorities.md`, `baselines.yaml`, `results/insights.md`, `results/experiments.csv`.
+2. Run `python compare_baselines.py` before proposing the next experiment.
+3. Every non-smoke experiment must have:
+   - `baseline_id` (from `baselines.yaml`)
+   - `delta_field` (exactly one)
+   - `delta_value`
+4. State **hypothesis** + **expected direction** on **each** reported metric before running.
+5. After run: note if result **matches**, **reverses**, or **nullifies** the A–D intuition (e.g. HVG sign flip).
+6. **Do not** run random combos — orient using trends; brute grid only in declared `tier*` paired queues.
+7. Append 3–5 sentences to `results/insights.md` after each tier.
+
+## Fixed (do not modify in loops)
+
+- `prepare.py`, eval contract in `run_one_experiment.py`
+- Metric definitions: pseudobulk r / R² on all / top-50 / top-100 genes
+
+## Phases
+
+| Phase | Tier | Goal |
+|-------|------|------|
+| 0 | `tier0_smoke` | Harness works |
+| 1 | `tier1_paired_gene`, `tier1_paired_split` | Replicate interpretable A–D pairs at full budget |
+| 2 | `tier2_paired_model` | AE vs VAE+Fig5, **one delta**, Arm-A-like baseline |
+| 3 | `tier3_paired_architecture` | latent **or** width, one at a time |
+| 4 | `tier4_paired_seed` | OOD seeds last |
+
+## Open questions (do not ignore)
+
+- Why r² all > r² (50) > r² (100) in both regimes?
+- Why HVG helps OOD (D vs C) but hurts r² all under scGen (B vs A)?
+- After model paired runs: does VAE matter once split+genes fixed?
 
 ## Commands
 
 ```bash
 export ABLATION_ROOT=/path/to/scgen-cellot-ablation
 python prepare.py
-python orchestrator.py --tier tier0_smoke
+python orchestrator.py --tier tier1_paired_gene --dry-run
+python compare_baselines.py
 python analyze.py
 ```
-
-## Phase 0 success
-
-- `results/experiments.csv` has ≥1 row with `status=ok`
-- Smoke run completes in <30 min (5k iters, CPU ok)

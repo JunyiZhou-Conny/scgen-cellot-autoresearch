@@ -1,47 +1,37 @@
-# Tiered search space — edit tier order and grids here.
-# See program.md for research policy. User priority notes go in priorities.md.
+# Tiered search — paired ablations after Phase 0 smoke.
 
-version: 1
+version: 2
 
-# Ordered list: orchestrator runs tiers in this sequence until stop rules fire.
 tier_order:
   - tier0_smoke
-  - tier1_screen
-  - tier2_pipeline
-  - tier3_architecture
-  - tier4_seed
+  - tier1_paired_gene
+  - tier1_paired_split
+  - tier2_paired_model
+  - tier3_paired_architecture
+  - tier4_paired_seed
 
 stopping:
   max_experiments_total: 200
   max_experiments_per_tier: 50
-  plateau_k: 10              # stop tier if no improvement in K runs
-  plateau_epsilon: 0.005     # on primary metric (absolute)
-  require_all_tier_cells: true  # tier1: must hit every (split × gene) before tier3
+  plateau_k: 10
+  plateau_epsilon: 0.005
+  require_paired_baseline: true   # every non-smoke run must cite baseline_id + one delta
 
-# Primary metric per eval regime (lower-is-better not used; higher r is better)
 metrics:
   scgen:
     primary: r2_all
-    secondary: [r_50, r_all]
+    report_always: [r_50, r2_50, r2_100, r_100]
   bunne_ood:
     primary: r_50
-    secondary: [r2_all, r_all]
+    report_always: [r2_all, r2_50, r2_100, r_100]
 
-# ---------------------------------------------------------------------------
-# Priority intuition (from ablation A–D — adjust in priorities.md):
-#   1. split / eval regime     (largest effect)
-#   2. gene space              (second)
-#   3. pipeline (AE vs VAE vs OT)
-#   4. architecture (latent, width)
-#   5. split seed / HVG method (last)
-# ---------------------------------------------------------------------------
-
+# Phase 0: harness only (4 cells, confounded — not paired)
 tiers:
   tier0_smoke:
-    description: "Phase 0 — validate harness; 4 cells × 5k iters"
+    mode: grid
+    description: "Validate harness — 4 smoke cells (legacy A-D layout)"
     n_iters: 5000
     eval_freq: 2500
-    train_mode: smoke
     pipeline: cellot_ae_transport_scgen
     grid:
       split: [scgen, bunne_ood]
@@ -53,54 +43,58 @@ tiers:
       dropout: 0.0
       split_seed: 0
 
-  tier1_screen:
-    description: "Exhaust split × gene_space at screen budget before architecture sweeps"
-    n_iters: 50000
-    eval_freq: 5000
-    train_mode: screen
-    pipeline: cellot_ae_transport_scgen
-    grid:
-      split: [scgen, bunne_ood]
-      gene_space: [6619, 1k]
-    fixed:
-      hidden_units: [512, 512]
-      latent_dim: 50
-      beta: 0.0
-      dropout: 0.0
-      split_seed: 0
-
-  tier2_pipeline:
-    description: "Compare prediction stacks at best tier1 cells per regime"
+  tier1_paired_gene:
+    mode: paired
+    description: "Replicate A→B and C→D with ONE delta (gene_space) each"
     n_iters: 250000
     eval_freq: 2500
-    train_mode: full
-    grid:
-      pipeline: [cellot_ae_transport_scgen]  # add tf_vae_fig5 when Stage 0 path is wired
-    # split + gene_space inherited from tier1 winners (orchestrator picks top per block)
+    queues:
+      - replicate_gene_scgen
+      - replicate_gene_ood
 
-  tier3_architecture:
-    description: "Architecture sweep on fixed pipeline + fixed tier1 cell"
+  tier1_paired_split:
+    mode: paired
+    description: "A→C and B→D style — ONE delta (split) at fixed gene_space"
     n_iters: 250000
     eval_freq: 2500
-    train_mode: full
-    grid:
-      latent_dim: [50, 100]
-      hidden_units: [[512, 512], [800, 800]]
-    fixed:
-      beta: 0.0
-      dropout: 0.0
+    queues:
+      - name: split_at_6619
+        baseline_id: A
+        delta_field: split
+        delta_values: [bunne_ood]
+      - name: split_at_1k
+        baseline_id: B
+        delta_field: split
+        delta_values: [bunne_ood]
 
-  tier4_seed:
-    description: "OOD split seeds only — lowest priority"
+  tier2_paired_model:
+    mode: paired
+    description: "Arm-A-like baseline → single delta model stack (AE vs VAE+Fig5)"
     n_iters: 250000
     eval_freq: 2500
-    train_mode: full
-    grid:
-      split_seed: [0, 1, 2, 3, 4]
-    applies_when:
-      split: bunne_ood
+    queues:
+      - model_stack_scgen
 
-# Maps (split, gene_space) → ablation arm h5ad (Phase 0–1)
+  tier3_paired_architecture:
+    mode: paired
+    description: "Fix A baseline — one arch delta at a time (latent OR width, not both)"
+    n_iters: 250000
+    eval_freq: 2500
+    queues:
+      - architecture_latent
+      - architecture_width
+
+  tier4_paired_seed:
+    mode: paired
+    description: "OOD baseline C — single delta split_seed"
+    n_iters: 250000
+    eval_freq: 2500
+    queues:
+      - name: ood_seed
+        baseline_id: C
+        delta_field: split_seed
+        delta_values: [1, 2, 3, 4]
+
 arm_map:
   scgen:
     "6619": A

@@ -1,0 +1,116 @@
+# Frozen baseline configs from ablation A–D (Stage 1 full runs on Mac).
+# Each autoresearch paired experiment references one baseline by id.
+# delta_field / delta_value in experiment.json must be the ONLY intentional change.
+
+version: 1
+
+# Reference metrics from scgen-cellot-ablation/results/stage1/ablation_grid.csv
+reference_arms:
+  A:
+    split: scgen
+    gene_space: "6619"
+    pipeline: cellot_ae_transport_scgen
+    hidden_units: [512, 512]
+    latent_dim: 50
+    beta: 0.0
+    dropout: 0.0
+    split_seed: 0
+    n_iters: 250000
+    metrics:
+      r2_all: 0.897
+      r_50: 0.859
+      r2_50: 0.738
+      r2_100: 0.642
+
+  B:
+    split: scgen
+    gene_space: "1k"
+    pipeline: cellot_ae_transport_scgen
+    hidden_units: [512, 512]
+    latent_dim: 50
+    beta: 0.0
+    dropout: 0.0
+    split_seed: 0
+    n_iters: 250000
+    paired_vs: A
+    delta_field: gene_space
+    delta_value: "1k"
+    metrics:
+      r2_all: 0.846
+      r_50: 0.874
+      r2_50: 0.764
+      r2_100: 0.746
+
+  C:
+    split: bunne_ood
+    gene_space: "6619"
+    pipeline: cellot_ae_transport_scgen
+    hidden_units: [512, 512]
+    latent_dim: 50
+    beta: 0.0
+    dropout: 0.0
+    split_seed: 0
+    n_iters: 250000
+    metrics:
+      r2_all: 0.654
+      r_50: 0.741
+      r2_50: 0.550
+      r2_100: 0.352
+
+  D:
+    split: bunne_ood
+    gene_space: "1k"
+    pipeline: cellot_ae_transport_scgen
+    hidden_units: [512, 512]
+    latent_dim: 50
+    beta: 0.0
+    dropout: 0.0
+    split_seed: 0
+    n_iters: 250000
+    paired_vs: C
+    delta_field: gene_space
+    delta_value: "1k"
+    metrics:
+      r2_all: 0.669
+      r_50: 0.784
+      r2_50: 0.615
+      r2_100: 0.593
+
+# Default baselines for new paired tiers
+default_baselines:
+  scgen_regime: A
+  bunne_ood_regime: C
+  model_compare_scgen: A   # for AE→VAE single-delta (when wired)
+
+# Planned paired ablation queues (orchestrator tier1_paired)
+paired_queues:
+  replicate_gene_scgen:
+    baseline_id: A
+    delta_field: gene_space
+    delta_values: ["1k"]
+    note: "Replicate A vs B at chosen n_iters"
+
+  replicate_gene_ood:
+    baseline_id: C
+    delta_field: gene_space
+    delta_values: ["1k"]
+    note: "Replicate C vs D"
+
+  model_stack_scgen:
+    baseline_id: A
+    delta_field: pipeline
+    delta_values: [tf_vae_fig5]
+    note: "Requires Stage 0 path in run_one_experiment; not active until wired"
+    enabled: false
+
+  architecture_latent:
+    baseline_id: A
+    delta_field: latent_dim
+    delta_values: [100]
+    note: "Single delta from A; keep 512 width"
+
+  architecture_width:
+    baseline_id: A
+    delta_field: hidden_units
+    delta_values: [[800, 800]]
+    note: "Match scGen paper width; single delta from A"

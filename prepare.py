@@ -51,9 +51,9 @@ def main() -> None:
     csv = ROOT / "results/experiments.csv"
     if not csv.exists():
         csv.write_text(
-            "exp_id,tier,split,gene_space,pipeline,latent_dim,hidden_units,beta,"
-            "split_seed,n_iters,arm,status,r_all,r2_all,r_50,r2_50,r_100,r2_100,"
-            "n_pred_cells,n_true_cells,wall_sec,run_dir\n"
+            "exp_id,tier,baseline_id,delta_field,delta_value,split,gene_space,pipeline,"
+            "latent_dim,hidden_units,beta,split_seed,n_iters,arm,status,r_all,r2_all,"
+            "r_50,r2_50,r_100,r2_100,n_pred_cells,n_true_cells,wall_sec,run_dir\n"
         )
         print(f"OK  created {csv.name}")
     else:
