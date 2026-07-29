@@ -1,7 +1,16 @@
 # Run artifacts
 results/runs/
 results/*.png
+results/*.bak
+results/icnn_ot/
+ae_study/results/
 configs/generated/
+
+# Vendored wheels staged for compute nodes
+.gpu_libs/
+
+# Unpublished study output and lab-internal material
+meeting_david/
 
 # Python
 __pycache__/
@@ -12,6 +21,5 @@ __pycache__/
 # OS
 .DS_Store
 
-# Keep logs structure but ignore large logs
-results/logs/*.out
-results/logs/*.err
+# SLURM logs and job manifests
+results/logs/

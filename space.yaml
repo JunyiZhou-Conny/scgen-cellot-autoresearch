@@ -1,0 +1,179 @@
+# Parameterized search space for the autonomous director (L2/L3).
+#
+# This is NOT the fixed tier ladder (that is search_space.yaml). This file defines
+# the *space the brain may reason over and propose within*. Each dimension carries:
+#   - cost_tier : runtime (cheap, one training run) | data_build (needs a new arm h5ad)
+#   - values / range : the admissible region (discrete list or [lo, hi] for continuous)
+#   - default : the baseline-A value
+#   - exposed : is it wired end-to-end TODAY? (see AUTONOMOUS_DESIGN.md 7.1)
+#   - hypothesis : WHY a director would explore this dimension (the reasoned rationale)
+#
+# policy.validate() enforces these bounds; proposer.py samples within them; the
+# LLM director reads the hypotheses to decide WHERE to look next.
+
+version: 1
+
+# Objective the brain optimizes (honest, multi-objective). Rank on north_star;
+# guardrails must not collapse. See honest_metrics.py / AGENTS.md.
+objective:
+  north_star: frac_gap_closed_decoded        # maximize
+  guardrails:
+    - name: frac_r2_closed_decoded           # must not regress badly (mean correctness)
+      direction: maximize
+    - name: mean_js                          # KL-style per-gene; lower is better
+      direction: minimize
+  diagnostics: [frac_gap_closed, frac_gap_closed_latent, r2_all, r_50, r2_50, r_100, r2_100]
+  # A proposal "wins" only if north_star improves AND no guardrail regresses beyond
+  # tolerance, confirmed by a seed sweep (see confirmation block).
+
+# ---------------------------------------------------------------------------
+# Tier-1 dimensions: cheap runtime knobs. The director may vary these freely.
+# ---------------------------------------------------------------------------
+runtime:
+  latent_dim:
+    cost_tier: runtime
+    exposed: true
+    values: [16, 32, 50, 64, 100, 128, 200]
+    default: 50
+    hypothesis: >
+      The AE bottleneck sets how much cross-species structure survives transport.
+      Too small -> underfits the shift; too large -> AE memorizes, transport drifts.
+      Expect a non-monotonic optimum; prior latent 50->100 was ~flat on r2_all, so
+      probe both smaller (16-32, force compression) and larger (128-200).
+
+  hidden_units:
+    cost_tier: runtime
+    exposed: true
+    values: [[256, 256], [512, 512], [800, 800], [512, 512, 512]]
+    default: [512, 512]
+    hypothesis: >
+      Width/depth = encoder capacity. Paper used 800; CellOT 512. Depth (3 layers)
+      tests whether a deeper AE captures nonlinearity the species gap needs.
+
+  beta:
+    cost_tier: runtime
+    exposed: true
+    requires_patch: cellot_vae.patch        # beta>0 enables the VAE/KL path
+    values: [0.0, 0.000005, 0.00005, 0.0005]
+    default: 0.0
+    hypothesis: >
+      beta>0 turns the AE into a VAE (KL-regularized latent). A smoother latent may
+      transport more honestly (better decoded gap-closed) at some cost to raw R2.
+      scGen paper used ~5e-5; sweep around it to find the regularization sweet spot.
+
+  dropout:
+    cost_tier: runtime
+    exposed: true
+    values: [0.0, 0.1, 0.25]
+    default: 0.0
+    hypothesis: >
+      Regularization against AE overfitting on small per-condition cell counts;
+      most relevant under the OOD split where train cells are scarcer.
+
+  lr:
+    cost_tier: runtime
+    exposed: true                           # now wired in write_train_config
+    values: [0.0003, 0.001, 0.002]
+    default: 0.001
+    hypothesis: >
+      Learning rate interacts with n_iters/scheduler. Worth a small sweep now that
+      it is exposed; unlikely to be the dominant lever but cheap to check.
+
+  batch_size:
+    cost_tier: runtime
+    exposed: true                           # now wired in write_train_config
+    values: [128, 256, 512]
+    default: 256
+    hypothesis: >
+      Smaller batches = noisier but more frequent updates; can help on the scarce
+      per-condition OOD cell pools. Cheap to probe alongside lr.
+
+  n_iters:
+    cost_tier: runtime
+    exposed: true
+    values: [50000, 100000, 250000]
+    default: 250000
+    hypothesis: >
+      Convergence budget. If decoded gap-closed plateaus before 250k, shorter runs
+      free fairshare for broader exploration (a meta-efficiency lever).
+      ACTIONED: 1k arms auto-use 50000 via adaptations.yaml (Finding 1 — they saturate
+      by ~5k). This is an evidence-backed INFRA override, not a science change.
+
+  prediction:
+    cost_tier: runtime
+    exposed: true
+    values: [transport_scgen, fig5_arithmetic, raw_shift]
+    default: transport_scgen
+    hypothesis: >
+      transport_scgen / fig5_arithmetic share the AE (different inference recipe).
+      raw_shift REMOVES the AE entirely: additive condition-shift in raw gene space,
+      no encode/decode (so no AE reconstruction tax, and the AE isn't even trained).
+      Finding 3 showed the AE is the OOD bottleneck (D's decoded floor 0.151 >> B's
+      0.048) — hypothesis: raw_shift should BEAT transport_scgen under the OOD split
+      (where the AE can't represent the held-out species) but LOSE under scGen split
+      (where the AE's nonlinearity is free). Judged in the RAW frame (the common
+      ground for AE vs no-AE; raw frac_gap_closed includes the AE tax as a real cost).
+
+# ---------------------------------------------------------------------------
+# Tier-2 dimensions: EXPENSIVE. Changing these requires regenerating an arm h5ad
+# in the ablation repo (scripts/02_prepare_data.py). The director must (a) state a
+# hypothesis, (b) request a data build, (c) confirm with a paired one-delta + seeds.
+# ---------------------------------------------------------------------------
+data_build:
+  n_genes:
+    cost_tier: data_build
+    exposed: true                           # arms built: 250/500/2000/4000 (+canonical 1000,6619)
+    values: [250, 500, 1000, 2000, 4000, 6619]
+    default: 1000
+    flavor: seurat                          # SAME flavor as canonical 1k arm (log-norm X; control variables)
+    build: "scripts/02b_prepare_hvg_arms.py --n-hvg <values...>  (seurat-flavor HVG arms G{N}_{split}.h5ad)"
+    hypothesis: >
+      Under OOD, 1k HVG beat 6619 on every metric (D>C). Is the benefit monotonic?
+      At 500/250 genes do MARKER metrics keep improving (signal concentration) while
+      global decoded gap-closed falls (less transcriptome modeled)? Tests for an
+      OPTIMAL gene count = coverage/variance tradeoff, not 'fewer is always better'.
+      This is the canonical 'outside-the-box' move: a hypothesis-driven data build.
+
+  split:
+    cost_tier: data_build
+    exposed: true                           # via prebuilt arms (scgen|bunne_ood)
+    values: [scgen, bunne_ood]
+    default: scgen
+    hypothesis: >
+      Whether the held-out species appears (unperturbed) in training is the largest
+      known lever. Already the A<->C / B<->D axis; kept here so the director reasons
+      about it explicitly when conditioning claims on split.
+
+  split_seed:
+    cost_tier: data_build
+    exposed: false                          # KNOWN BUG: logged but not wired (Phase 0)
+    values: [0, 1, 2, 3, 4, 5, 6, 7]
+    default: 0
+    build: "scripts/02_prepare_data.py --seed <value>  (re-draws the OOD half)"
+    hypothesis: >
+      OOD split is a random 50% draw; a single seed is a point estimate. Multiple
+      seeds give mean +/- std = the CONFIDENCE on any OOD claim. Required before an
+      OOD effect is believed (see confirmation.seed_sweep).
+
+# ---------------------------------------------------------------------------
+# Attribution & confirmation discipline (C2: explore-then-confirm).
+# ---------------------------------------------------------------------------
+confirmation:
+  # Explore runs MAY change multiple dims at once (fast scanning). A finding only
+  # becomes a CLAIM in intuitions.md after a one-delta confirmation + seed sweep.
+  allow_multi_delta_explore: true
+  claim_requires_one_delta: true
+  seed_sweep:
+    min_seeds: 3                            # for OOD claims (needs split_seed wired)
+    std_max: 0.02                           # frac_gap_closed_decoded std above this = low confidence
+  north_star_min_gain: 0.01                 # improvement below this = noise, not a result
+  guardrail_tolerance: 0.03                 # a guardrail may dip at most this much vs baseline
+
+# ---------------------------------------------------------------------------
+# Budget the brain must respect (mirrors cluster.yaml; policy.validate enforces).
+# ---------------------------------------------------------------------------
+budget:
+  max_experiments_total: 200
+  max_data_builds: 8                        # data builds are expensive; cap them hard
+  max_concurrent_jobs: 8
+  fairshare_floor: 0.25

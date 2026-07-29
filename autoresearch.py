@@ -162,6 +162,46 @@ def wait_for_tier(tier: str, space: dict, baselines: dict, poll: int, dry: bool)
         time.sleep(poll)
 
 
+# --------------------------------------------------------------------------- idle wait
+def wait_for_idle(poll: int, max_polls: int = 2880) -> None:
+    """Block until none of OUR (ar-*) jobs remain in the queue. Generic waiter used
+    by the explore phase, which submits an explicit manifest (not a named tier)."""
+    for _ in range(max_polls):
+        jobs = squeue_our_jobs()
+        if jobs == 0:
+            return
+        print(f"  [WAIT-explore] our_jobs_in_queue={jobs}")
+        time.sleep(poll)
+
+
+# --------------------------------------------------------------------------- explore phase
+def explore_phase(space: dict, *, dry: bool, started: float, max_hours: float) -> None:
+    """L1 closed loop: propose (proposer + follow-ups) -> run -> repeat, within budget.
+
+    Replaces the long-dead --explore stub. Bounded by stop_reasons() and by running
+    out of novel, validated proposals."""
+    import explore as explore_mod
+
+    cap = int(clusterlib.budget("max_concurrent_jobs", 8) or 8)
+    poll = int(clusterlib.budget("poll_interval_sec", 120) or 120)
+    max_rounds = 50
+    print("[EXPLORE] ladder complete + --explore set; entering adaptive exploration")
+    for rnd in range(max_rounds):
+        reasons = stop_reasons(space, started, max_hours)
+        if reasons:
+            print(f"[EXPLORE][STOP] {'; '.join(reasons)}")
+            return
+        print(f"[EXPLORE] round {rnd + 1}")
+        cfgs = explore_mod.explore_round(k=cap, dry=dry)
+        if not cfgs:
+            print("[EXPLORE] no novel validated proposals left — exploration converged")
+            return
+        if dry:
+            print("[EXPLORE][dry-run] previewed one round; not looping")
+            return
+        wait_for_idle(poll)
+
+
 # --------------------------------------------------------------------------- one tier
 def advance_one_tier(tier: str, space: dict, baselines: dict, *, dry: bool) -> str:
     """Drive a single tier to completion + reflection. Returns 'completed' | 'stuck' | 'skip'."""
@@ -265,6 +305,9 @@ def main() -> None:
         if outcome == "stuck" and not args.loop:
             print("[stop] tier stuck and not in --loop mode")
             return
+
+    if args.explore:
+        explore_phase(space, dry=args.dry_run, started=started, max_hours=args.max_hours)
 
     print("[LADDER COMPLETE] synthesizing research intuitions")
     if not args.dry_run:

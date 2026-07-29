@@ -25,7 +25,12 @@ from orchestrator import load_baselines, load_space
 ROOT = Path(__file__).resolve().parent
 FINDINGS = ROOT / "results/findings.json"
 INSIGHTS = ROOT / "results/insights.md"
-METRICS = ["r2_all", "r_50", "r2_50", "r2_100", "r_100"]
+METRICS = [
+    "r2_all", "r_50", "r2_50", "r2_100", "r_100",
+    # Honest gap-closed metrics (north-star + guardrails) now flow into findings.json
+    # so reflection/synthesis can reason on them, not just raw R^2. See honest_metrics.py.
+    "frac_gap_closed_decoded", "frac_r2_closed_decoded", "mean_js", "frac_gap_closed_latent",
+]
 
 
 def _f(x):

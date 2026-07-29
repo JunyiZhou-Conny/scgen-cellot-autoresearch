@@ -32,9 +32,21 @@ def load_search_space() -> dict:
 
 
 def resolve_arm(split: str, gene_space: str, space: dict) -> str:
+    """Map (split, gene_space) -> arm id.
+
+    Canonical arms: 6619 ortholog (A/C) and 1000 HVG (B/D). Extra gene-count arms from
+    the autoresearch gene-count sweep (250/500/2000/4000, seurat-flavor HVG built by
+    scripts/02b_prepare_hvg_arms.py) resolve to a synthetic id ``G{N}_{split}`` whose
+    h5ad is ``data/processed/arms/G{N}_{split}.h5ad`` and whose eval manifests are the
+    (gene-independent) split manifests.
+    """
+    gs = str(gene_space)
     arm_map = space["arm_map"]
-    key = "6619" if str(gene_space) in ("6619", 6619) else "1k"
-    return arm_map[split][key]
+    if gs in ("6619", "1k"):
+        return arm_map[split][gs]
+    if gs in ("1000",):  # alias for the canonical 1k HVG arm (B/D)
+        return arm_map[split]["1k"]
+    return f"G{int(gs)}_{split}"  # extra gene-count arm
 
 
 ARM_H5AD = {
@@ -52,13 +64,44 @@ ARM_MANIFEST = {
 }
 
 
+def arm_h5ad_name(arm: str) -> str:
+    """h5ad filename for an arm id (canonical letter or synthetic ``G{N}_{split}``)."""
+    if arm in ARM_H5AD:
+        return ARM_H5AD[arm]
+    return f"{arm}.h5ad"
+
+
+def arm_manifest_names(arm: str) -> tuple[str, str]:
+    """(source, target) eval manifests for an arm id. Manifests are gene-independent,
+    keyed only by split, so extra gene-count arms reuse the split manifests."""
+    if arm in ARM_MANIFEST:
+        return ARM_MANIFEST[arm]
+    if arm.endswith("_scgen"):
+        return ("scgen_eval_source.csv", "scgen_eval_target.csv")
+    return ("bunne_ood_source.csv", "bunne_ood_target.csv")
+
+
 def exp_id_from_config(cfg: dict) -> str:
     blob = json.dumps(cfg, sort_keys=True)
     return hashlib.sha256(blob.encode()).hexdigest()[:12]
 
 
+def _yf(x) -> str:
+    """Format a float as a YAML-1.1-safe literal that PyYAML parses back as a float.
+
+    PyYAML's float resolver requires a decimal point; bare scientific notation like
+    '1e-05' is parsed as a STRING (which then crashes torch e.g. weight_decay<=0).
+    Expand any sci-notation to plain decimal so beta/lr/weight_decay stay numeric.
+    """
+    x = float(x)
+    s = repr(x)
+    if "e" in s or "E" in s:
+        s = f"{x:.12f}"  # plain decimal always contains a '.'
+    return s
+
+
 def write_train_config(run_dir: Path, abl: Path, arm: str, cfg: dict) -> Path:
-    h5ad = abl / "data/processed/arms" / ARM_H5AD[arm]
+    h5ad = abl / "data/processed/arms" / arm_h5ad_name(arm)
     tier = cfg.get("_tier", "unknown")
     tier_cfg = load_search_space()["tiers"].get(tier, {})
     n_iters = cfg.get("n_iters", tier_cfg.get("n_iters", 5000))
@@ -67,6 +110,38 @@ def write_train_config(run_dir: Path, abl: Path, arm: str, cfg: dict) -> Path:
     # device is resolved from cluster.yaml by the sbatch wrapper (CELLOT_DEVICE);
     # cpu is the fairshare-correct default for these small AEs.
     device = os.environ.get("CELLOT_DEVICE", cfg.get("device", "cpu"))
+    # Exposed Tier-1 knobs (defaults preserve prior behavior; see space.yaml).
+    lr = float(cfg.get("lr", 0.001))
+    weight_decay = float(cfg.get("weight_decay", 1.0e-05))
+    batch_size = int(cfg.get("batch_size", 256))
+    optimizer = str(cfg.get("optimizer", "Adam"))
+    scheduler_name = str(cfg.get("scheduler_name", "StepLR"))
+    if scheduler_name == "StepLR":
+        scheduler_text = "scheduler:\n  gamma: 0.5\n  step_size: 100000"
+    elif scheduler_name == "CosineAnnealingLR":
+        scheduler_text = (
+            "scheduler:\n"
+            "  name: CosineAnnealingLR\n"
+            f"  T_max: {int(cfg.get('scheduler_t_max', n_iters))}\n"
+            f"  eta_min: {_yf(cfg.get('scheduler_eta_min', 1.0e-06))}"
+        )
+    else:
+        raise ValueError(f"Unsupported scheduler_name: {scheduler_name}")
+    # Optional overfitting-control fields (ae_study Phase 5). Emitted only when present
+    # in the config so all existing configs render byte-identical training blocks.
+    extra_training = ""
+    if cfg.get("val_fraction"):
+        extra_training += f"  val_fraction: {_yf(cfg['val_fraction'])}\n"
+        extra_training += f"  val_seed: {int(cfg.get('val_seed', 0))}\n"
+    if cfg.get("early_stop_patience"):
+        extra_training += f"  early_stop_patience: {int(cfg['early_stop_patience'])}\n"
+        extra_training += f"  early_stop_min_delta: {_yf(cfg.get('early_stop_min_delta', 0.0))}\n"
+    if "training_seed" in cfg:
+        extra_training += f"  seed: {int(cfg['training_seed'])}\n"
+    if cfg.get("full_eval"):
+        extra_training += "  full_eval: true\n"
+    if cfg.get("grad_clip_norm"):
+        extra_training += f"  grad_clip_norm: {_yf(cfg['grad_clip_norm'])}\n"
     text = f"""data:
   type: cell
   path: {h5ad}
@@ -74,29 +149,27 @@ def write_train_config(run_dir: Path, abl: Path, arm: str, cfg: dict) -> Path:
   target: LPS6
   condition: condition
 dataloader:
-  batch_size: 256
+  batch_size: {batch_size}
   shuffle: true
 datasplit:
   name: precomputed
 model:
   name: scgen
-  beta: {float(cfg.get('beta', 0.0))}
-  dropout: {float(cfg.get('dropout', 0.0))}
+  beta: {_yf(cfg.get('beta', 0.0))}
+  dropout: {_yf(cfg.get('dropout', 0.0))}
   hidden_units: {list(hu)}
   latent_dim: {int(cfg.get('latent_dim', 50))}
 optim:
-  lr: 0.001
-  optimizer: Adam
-  weight_decay: 1.0e-05
-scheduler:
-  gamma: 0.5
-  step_size: 100000
+  lr: {_yf(lr)}
+  optimizer: {optimizer}
+  weight_decay: {_yf(weight_decay)}
+{scheduler_text}
 training:
   cache_freq: 10000
   eval_freq: {int(eval_freq)}
   logs_freq: 250
   n_iters: {int(n_iters)}
-device: {device}
+{extra_training}device: {device}
 """
     out = run_dir / "train_config.yaml"
     out.write_text(text)
@@ -105,14 +178,30 @@ device: {device}
 
 def run_train(abl: Path, run_dir: Path, train_cfg: Path) -> None:
     cellot = abl / "cellot"
-    py = cellot / ".venv/bin/python"
+    env = dict(os.environ)
+    # GPU path: the ablation venv's torch is cu130 (too new for the cu12.9 GPU driver),
+    # so for CUDA we use the CellOT_gpu env's python (torch 2.3.1+cu121, cuda True on the
+    # A100/H100 nodes) with PYTHONPATH pointed at the ablation cellot (device-ported +
+    # precomputed/VAE patches). Eval still runs in-process on CPU. CPU path: ablation venv.
+    if os.environ.get("CELLOT_DEVICE") == "cuda":
+        gpu_py = Path(os.environ.get(
+            "CELLOT_GPU_PYTHON", "/n/home01/jzhou1125/.conda/envs/CellOT_gpu/bin/python"))
+        py = gpu_py if gpu_py.exists() else (cellot / ".venv/bin/python")
+        # CellOT_gpu env has cu121 torch (cuda OK) but anndata 0.7.6 (can't read the arm
+        # h5ad). .gpu_libs holds anndata 0.8.0 (reads it, works with numpy 1.19); prepend it
+        # so it shadows the env's old anndata. Then use the ablation cellot code (device-ported).
+        env["PYTHONPATH"] = f"{ROOT / '.gpu_libs'}:{cellot}"
+    else:
+        py = cellot / ".venv/bin/python"
     if not py.exists():
         py = Path(sys.executable)
-    subprocess.run(
-        [str(py), "scripts/train.py", "--config", str(train_cfg), "--outdir", str(run_dir), "--restart"],
-        cwd=str(cellot),
-        check=True,
-    )
+    # Requeue-safe: do NOT pass --restart. The trainer resumes from cache/last.pt
+    # (train_auto_encoder restores step + weights), so a preempted/requeued job
+    # continues instead of restarting from 0 — essential for long runs.
+    cmd = [str(py), "scripts/train.py", "--config", str(train_cfg), "--outdir", str(run_dir)]
+    if os.environ.get("FORCE_RESTART") == "1":
+        cmd.append("--restart")
+    subprocess.run(cmd, cwd=str(cellot), check=True, env=env)
 
 
 def run_predict_eval(abl: Path, run_dir: Path, arm: str, cfg_exp: dict | None = None) -> dict:
@@ -128,10 +217,18 @@ def run_predict_eval(abl: Path, run_dir: Path, arm: str, cfg_exp: dict | None = 
     from cellot.models import load_autoencoder_model
     from cellot.utils import load_config
 
-    from cellot_predict import predict_fig5_arithmetic, predict_transport_scgen
+    from cellot_predict import (
+        decode_numpy,
+        encode_numpy,
+        predict_fig5_arithmetic,
+        predict_transport_scgen,
+    )
 
-    h5ad_path = abl / "data/processed/arms" / ARM_H5AD[arm]
-    src_m, tgt_m = ARM_MANIFEST[arm]
+    sys.path.insert(0, str(ROOT))
+    import honest_metrics
+
+    h5ad_path = abl / "data/processed/arms" / arm_h5ad_name(arm)
+    src_m, tgt_m = arm_manifest_names(arm)
     src_names = pd.read_csv(abl / "data/manifests" / src_m)["barcode"].astype(str).tolist()
     tgt_names = pd.read_csv(abl / "data/manifests" / tgt_m)["barcode"].astype(str).tolist()
 
@@ -143,19 +240,32 @@ def run_predict_eval(abl: Path, run_dir: Path, arm: str, cfg_exp: dict | None = 
         if sparse.issparse(obj.X):
             obj.X = obj.X.toarray()
 
-    model, _ = load_autoencoder_model(cfg, restore=run_dir / "cache/model.pt", input_dim=adata.n_vars)
-    model.eval()
-
     prediction = (cfg_exp or {}).get("prediction", "transport_scgen")
-    if prediction == "fig5_arithmetic":
-        pred_arr, n_fig5 = predict_fig5_arithmetic(model, adata, random_state=0)
-        mu_pred = pred_arr.mean(axis=0)
-        n_pred_cells = n_fig5
-    else:
-        train = adata[adata.obs["split"] == "train"].copy()
-        pred_arr = predict_transport_scgen(model, source, cfg, train)
+    model = None
+    if prediction == "raw_shift":
+        # NO autoencoder: additive condition-shift directly in raw gene space. Tests
+        # "remove the AE" (Finding 3 — the AE is the OOD bottleneck). shift = mean(LPS6
+        # train) - mean(unst train), applied to the real source cells. No encode/decode,
+        # so no AE reconstruction tax. The AE is not even trained for this arm.
+        train = adata[adata.obs["split"] == "train"]
+        Xtr = train.X.toarray() if sparse.issparse(train.X) else np.asarray(train.X)
+        labels = train.obs[cfg.data.condition].astype(str).values
+        shift = Xtr[labels == str(cfg.data.target)].mean(0) - Xtr[labels == str(cfg.data.source)].mean(0)
+        pred_arr = np.asarray(source.X, dtype=np.float64) + np.asarray(shift, dtype=np.float64)
         n_pred_cells = int(pred_arr.shape[0])
         mu_pred = pred_arr.mean(axis=0)
+    else:
+        model, _ = load_autoencoder_model(cfg, restore=run_dir / "cache/model.pt", input_dim=adata.n_vars)
+        model.eval()
+        if prediction == "fig5_arithmetic":
+            pred_arr, n_fig5 = predict_fig5_arithmetic(model, adata, random_state=0)
+            mu_pred = pred_arr.mean(axis=0)
+            n_pred_cells = n_fig5
+        else:
+            train = adata[adata.obs["split"] == "train"].copy()
+            pred_arr = predict_transport_scgen(model, source, cfg, train)
+            n_pred_cells = int(pred_arr.shape[0])
+            mu_pred = pred_arr.mean(axis=0)
 
     mu_true = np.asarray(target.X.mean(axis=0)).ravel()
     r_all = float(stats.pearsonr(mu_pred, mu_true).statistic)
@@ -195,6 +305,53 @@ def run_predict_eval(abl: Path, run_dir: Path, arm: str, cfg_exp: dict | None = 
         "r_100": r_100,
         "r2_100": r2_100,
     }
+
+    # Honest gap-closed metrics (north-star + guardrails). Guarded: a failure here
+    # must never lose the run's simple metrics. pred_arr/target/source are dense.
+    try:
+        tgt_X = np.asarray(target.X, dtype=np.float64)
+        src_X = np.asarray(source.X, dtype=np.float64)
+        # raw_shift has NO autoencoder -> judge it in the RAW frame (no decoded/encoded
+        # frame). For AE models we pass encode/decode for the decoded north-star. The raw
+        # frac_gap_closed is the COMMON frame for comparing AE vs no-AE (it includes the
+        # AE tax as a real cost), so cross-architecture comparison uses it.
+        if model is not None:
+            enc = lambda x: encode_numpy(model, np.asarray(x, dtype=np.float32))
+            dec = lambda z: decode_numpy(model, np.asarray(z, dtype=np.float32))
+        else:
+            enc = dec = None
+        honest = honest_metrics.compute_honest_metrics(
+            np.asarray(pred_arr, dtype=np.float64),
+            tgt_X,
+            src_X,
+            encode=enc,
+            decode=dec,
+            random_state=int((cfg_exp or {}).get("split_seed", 0)),
+        )
+        for k in (
+            "frac_gap_closed_decoded",
+            "frac_r2_closed_decoded",
+            "mean_js",
+            "frac_gap_closed_latent",
+            "frac_gap_closed",
+            "frac_r2_closed",
+            "headline_ncells",
+        ):
+            if k in honest:
+                metrics[k] = honest[k]
+        metrics["honest_detail"] = {
+            k: honest[k] for k in ("per_ncells", "honest_ncells", "latent_via",
+                                    "honest_notes", "mmd_model", "mmd_floor", "mmd_ceiling",
+                                    "mmd_ae_recon_floor", "mmd_decoded_ceiling",
+                                    # R^2 gap-closed components: distinguish "mean genuinely
+                                    # worse than identity" from "identity already near-perfect
+                                    # -> tiny denominator -> frac_r2_closed on a knife-edge".
+                                    "r2_self", "r2_identity", "r2_model")
+            if k in honest
+        }
+    except Exception as exc:  # noqa: BLE001 - honest metrics are best-effort
+        metrics["honest_error"] = f"{type(exc).__name__}: {exc}"
+
     (run_dir / "metrics.json").write_text(json.dumps(metrics, indent=2))
     return metrics
 
@@ -246,7 +403,9 @@ def main() -> None:
     try:
         train_cfg = write_train_config(run_dir, abl, arm, cfg)
         (run_dir / "config.yaml").write_text(train_cfg.read_text())
-        run_train(abl, run_dir, train_cfg)
+        # raw_shift uses no autoencoder, so don't waste hours training one.
+        if cfg.get("prediction") != "raw_shift":
+            run_train(abl, run_dir, train_cfg)
         metrics = run_predict_eval(abl, run_dir, arm, cfg)
     except Exception as exc:
         status = f"error:{type(exc).__name__}"
@@ -277,6 +436,13 @@ def main() -> None:
         "r2_50": metrics.get("r2_50", ""),
         "r_100": metrics.get("r_100", ""),
         "r2_100": metrics.get("r2_100", ""),
+        "frac_gap_closed_decoded": metrics.get("frac_gap_closed_decoded", ""),
+        "frac_r2_closed_decoded": metrics.get("frac_r2_closed_decoded", ""),
+        "mean_js": metrics.get("mean_js", ""),
+        "frac_gap_closed_latent": metrics.get("frac_gap_closed_latent", ""),
+        "frac_gap_closed": metrics.get("frac_gap_closed", ""),
+        "frac_r2_closed": metrics.get("frac_r2_closed", ""),
+        "headline_ncells": metrics.get("headline_ncells", ""),
         "n_pred_cells": metrics.get("n_pred_cells", ""),
         "n_true_cells": metrics.get("n_true_cells", ""),
         "wall_sec": round(wall, 1),

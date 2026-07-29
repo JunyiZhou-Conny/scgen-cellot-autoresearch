@@ -37,6 +37,16 @@ CSV_FIELDS = [
     "r2_50",
     "r_100",
     "r2_100",
+    # Honest gap-closed metrics (north-star + guardrails). Headline at largest
+    # feasible ncells; see honest_metrics.py. frac_gap_closed_decoded is the
+    # ranking metric; raw frac_gap_closed is a sign-flippy diagnostic only.
+    "frac_gap_closed_decoded",
+    "frac_r2_closed_decoded",
+    "mean_js",
+    "frac_gap_closed_latent",
+    "frac_gap_closed",
+    "frac_r2_closed",
+    "headline_ncells",
     "n_pred_cells",
     "n_true_cells",
     "wall_sec",
